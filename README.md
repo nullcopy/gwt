@@ -27,9 +27,10 @@ gwt open [<dir>] <branch>     Enter a worktree, creating it if needed
 gwt open -                    Return to the previous worktree
 gwt new <branch> [<start>]     Create a branch and enter its worktree
 gwt close [-f] <worktree>      Remove a worktree, keeping its branch
+gwt repair                    Repair links after moving a workspace
 gwt help                      Show this help
 gwt <other> [<args>...]       Passed through to `git worktree`
-                              (list, move, prune, repair, lock, ...)
+                              (list, move, prune, lock, ...)
 ```
 
 `gwt help` has the details. In short:
@@ -67,6 +68,47 @@ gwt open paperplane
 gwt close fix-parser
 gwt open fix-parser
 ```
+
+## Moving a workspace
+
+On Git 2.48 or newer, `gwt init` and `gwt clone` default to relative
+worktree links and store the choice in the workspace config. If your
+effective `worktree.useRelativePaths` is `false`, they use absolute links.
+Older Git also uses absolute links. Once relative worktree links have
+been written, Git 2.48 or newer is required to use that repository.
+
+Move a workspace with relative links as a unit:
+
+```sh
+mv /old/root /new/root
+cd /new/root
+```
+
+For an absolute-link workspace you've already moved, repair its links
+from the new workspace root:
+
+```sh
+cd /new/root
+gwt repair
+```
+
+`gwt repair` uses the registered paths and matching worktree links to
+identify moved worktrees. It stops if a registered path still exists and
+its ownership cannot be verified. It does not search for external
+worktrees that moved separately. If you know the new path of an external
+worktree, pass that path to `gwt repair` to use Git's explicit repair.
+
+To convert an existing absolute-link workspace before moving it, run
+these commands from the workspace root with Git 2.48 or newer:
+
+```sh
+git config worktree.useRelativePaths true
+git -C .bare worktree repair --relative-paths
+```
+
+Relative links keep worktrees working when they move with the workspace.
+External worktrees can break if you move only the workspace and change
+their relative path to `.bare`.
 
 ## Install
 

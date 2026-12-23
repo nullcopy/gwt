@@ -610,6 +610,119 @@ ok "no remote: open brings the worktree back" gwt open topic
 is "no remote: open a local branch, directory" "$PWD" "$ws/topic"
 ok "no remote: the worktree is back with its commits" [ -f "$ws/topic/work" ]
 
+# --- workspace portability
+cd "$tmp" || exit 1
+case $(LC_ALL=C git -C "$seed" worktree add -h 2>&1) in
+  *'--[no-]relative-paths'*)
+    is "relative links: clone stores its default locally" \
+      "$(git -C "$tmp/remote" config --local --bool --get worktree.useRelativePaths)" true
+    is "relative links: empty clone stores its default locally" \
+      "$(git -C "$tmp/empty" config --local --bool --get worktree.useRelativePaths)" true
+    is "relative links: init stores its default locally" \
+      "$(git -C "$ws" config --local --bool --get worktree.useRelativePaths)" true
+    ok "relative links: rename the whole workspace" mv "$ws" "$tmp/moved-relative"
+    cd "$tmp/moved-relative" || exit 1
+    ok "relative links: repair is a no-op" gwt repair
+    is "relative links: repair prints nothing" "$(cat "$tmp/out")" ""
+    ok "relative links: open after rename" gwt open topic
+    is "relative links: enters the moved worktree" "$PWD" "$tmp/moved-relative/topic"
+    ok "relative links: Git can read tracked files after rename" git ls-files --error-unmatch work
+    relative_supported=1
+    ;;
+  *)
+    no "older Git: clone leaves relative paths unset" \
+      git -C "$tmp/remote" config --local --get worktree.useRelativePaths
+    is "older Git: clone creates absolute links" "$(cat "$tmp/remote/trunk/.git")" \
+      "gitdir: $tmp/remote/.bare/worktrees/trunk"
+    no "older Git: init leaves relative paths unset" \
+      git -C "$ws" config --local --get worktree.useRelativePaths
+    relative_supported=0
+    ;;
+esac
+
+cd "$tmp" || exit 1
+git config --global worktree.useRelativePaths false
+absolute=$tmp/absolute moved=$tmp/moved-absolute
+ok "absolute links: clone with an explicit false setting" gwt clone "$remote" "$absolute"
+is "absolute links: clone gitfile" "$(cat "$absolute/trunk/.git")" \
+  "gitdir: $absolute/.bare/worktrees/trunk"
+ok "absolute links: init with an explicit false setting" gwt init absolute-init
+is "absolute links: init gitfile" "$(cat "$tmp/absolute-init/not-the-default/.git")" \
+  "gitdir: $tmp/absolute-init/.bare/worktrees/not-the-default"
+git config --global --unset worktree.useRelativePaths
+cd "$absolute" || exit 1
+ok "absolute links: new retains the workspace's choice" gwt new nested/one/topic
+is "absolute links: new gitfile" "$(cat .git)" "gitdir: $absolute/.bare/worktrees/topic"
+echo staged >patch
+git add patch
+echo dirty >>one
+changes=$(git status --short)
+git branch custom
+custom_dir=$'custom/paper plane\n'
+ok "absolute links: open a nested custom directory" gwt open "$custom_dir" custom
+git switch -q --detach
+git worktree lock --reason fixture "$absolute/$custom_dir"
+git -C "$absolute" worktree add -q --detach "$tmp/external-registered" trunk
+git -C "$absolute" worktree add -q --detach "$tmp/external/same-name" trunk
+mv "$tmp/external/same-name" "$tmp/external/elsewhere"
+mkdir "$absolute/external"
+cp -R "$tmp/external/elsewhere" "$absolute/external/same-name"
+git -C "$absolute" worktree add -q --detach "$absolute/aliased/symlink" trunk
+mv "$absolute/aliased" "$tmp/aliased-replacement"
+ln -s "$tmp/aliased-replacement" "$absolute/aliased"
+
+cd "$tmp" || exit 1
+cp -R "$absolute" "$tmp/copied-absolute"
+cd "$tmp/copied-absolute" || exit 1
+no "repair: refuses to adopt a copy while the original exists" gwt repair
+said "unverified worktree"
+is "repair: copied gitfile remains unchanged" "$(cat trunk/.git)" \
+  "gitdir: $absolute/.bare/worktrees/trunk"
+cd "$tmp" || exit 1
+mv "$absolute" "$moved"
+git -C "$seed" worktree add -q --detach "$absolute/trunk" trunk
+reused_link=$(cat "$absolute/trunk/.git")
+cd "$moved" || exit 1
+no "repair: Git fails inside a moved absolute-link worktree" \
+  git -C nested/one/topic status --short
+no "repair: refuses when a foreign worktree occupies an old registered path" gwt repair
+said "$absolute/trunk"
+is "repair: refused repair leaves the foreign gitfile alone" "$(cat "$absolute/trunk/.git")" "$reused_link"
+is "repair: refused repair leaves the moved gitfile alone" "$(cat trunk/.git)" \
+  "gitdir: $absolute/.bare/worktrees/trunk"
+git -C "$seed" worktree move "$absolute/trunk" "$tmp/foreign-trunk"
+
+set -o noglob
+ok "repair: find moved worktrees from the root even with globbing disabled" gwt repair
+set +o noglob
+is "repair: nested worktree and staged and dirty changes survive" \
+  "$(git -C nested/one/topic status --short)" "$changes"
+is "repair: nested worktree branch remains checked out" \
+  "$(git -C nested/one/topic symbolic-ref HEAD)" "refs/heads/nested/one/topic"
+ok "repair: custom worktree works" git -C "$custom_dir" diff --quiet
+no "repair: custom worktree stays detached" git -C "$custom_dir" symbolic-ref -q HEAD
+is "repair: worktree lock retained" "$(gwt list --porcelain | grep '^locked ')" "locked fixture"
+ok "repair: external worktree still at its verified registered location works" \
+  git -C "$tmp/external-registered" status --short
+is "repair: relocated foreign gitfile is left alone" "$(cat "$tmp/foreign-trunk/.git")" "$reused_link"
+is "repair: copied worktree ID at a different path is left alone" "$(cat external/same-name/.git)" \
+  "$(cat "$tmp/external/elsewhere/.git")"
+no "repair: does not guess where an external worktree went" \
+  git -C "$tmp/external/elsewhere" status --short
+no "repair: does not follow a symlink to a candidate" git -C aliased/symlink status --short
+ok "repair: repeating repair succeeds with missing registrations" gwt repair
+is "repair: repeating repair prints nothing" "$(cat "$tmp/out")" ""
+ok "repair: explicit paths are relative to the workspace root" gwt repair external/../../external/elsewhere
+ok "repair: explicit external worktree is repaired" git -C "$tmp/external/elsewhere" status --short
+if [ "$relative_supported" -eq 1 ]; then
+  ok "repair: flags without paths run from the bare repo" gwt repair --relative-paths
+  is "repair: flags-only repair rewrites registered gitfiles" "$(cat trunk/.git)" \
+    "gitdir: ../.bare/worktrees/trunk"
+  no "repair: flags-only repair does not create .bare/gitdir" [ -e .bare/gitdir ]
+fi
+cd "$seed" || exit 1
+ok "repair: passes through outside gwt workspaces" gwt repair
+
 # --- zsh only: the completion file and the plugin entry point
 if [ -n "${ZSH_VERSION-}" ]; then
   ok "zsh: completion file parses" zsh -n "$here/completions/_gwt"

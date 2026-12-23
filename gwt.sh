@@ -18,9 +18,10 @@ Usage:
   gwt open -                    Return to the previous worktree
   gwt new <branch> [<start>]     Create a branch and enter its worktree
   gwt close [-f] <worktree>      Remove a worktree, keeping its branch
+  gwt repair                    Repair links after moving a workspace
   gwt help                      Show this help
   gwt <other> [<args>...]       Passed through to `git worktree`
-                                (list, move, prune, repair, lock, ...)
+                                (list, move, prune, lock, ...)
 
 Commands:
   init    Creates <dir>/.bare, a .git file pointing at it, and a worktree
@@ -53,12 +54,20 @@ Commands:
           The branch is kept: delete it with `git branch -d`, or get the
           worktree back with `gwt open`.
 
+  repair  From the workspace root, repair verified worktree links after
+          moving an absolute-link workspace. Arguments are passed to
+          `git worktree repair`.
+
 Layout:
   <root>/
     .bare/       git data; its HEAD names the default branch
     .git         file pointing at .bare
     main/        one directory per branch
     <branch>/
+
+  New workspaces use relative worktree links on Git 2.48+, unless
+  worktree.useRelativePaths is false. Git 2.48+ is required to use
+  repositories with relative worktree links.
 
 Completion:
   open    worktrees, local branches without a worktree, and remote names
@@ -95,7 +104,15 @@ _gwt_default() {
 
 # Create the workspace skeleton in $1: .bare, and the .git file pointing at it.
 _gwt_bare() {
-  git init --quiet --bare "$1/.bare" && printf 'gitdir: ./.bare\n' >"$1/.git"
+  local relative
+  git init --quiet --bare "$1/.bare" && printf 'gitdir: ./.bare\n' >"$1/.git" || return 1
+  case $(LC_ALL=C git -C "$1" worktree add -h 2>&1) in
+    *'--[no-]relative-paths'*)
+      relative=$(git -C "$1" config --bool --get worktree.useRelativePaths) ||
+        [ "$?" -eq 1 ] || return 1
+      git -C "$1" config --local worktree.useRelativePaths "${relative:-true}"
+      ;;
+  esac
 }
 
 _gwt_init() {
@@ -417,6 +434,108 @@ _gwt_close() {
   done
 }
 
+# Only use real directories and regular gitfiles for automatic repair.
+_gwt_has_gitfile_at() {
+  [ -f "$1/.git" ] && [ ! -L "$1/.git" ] &&
+    [ "$(builtin cd -P -- "$1" 2>/dev/null && printf '%s/.' "$PWD")" = "$1/." ]
+}
+
+_gwt_matches_gitfile() {
+  _gwt_has_gitfile_at "$1" && [ "$(<"$1/.git")" = "gitdir: $2" ]
+}
+
+_gwt_repair_moved() (
+  local root=$1 admin dotgit wt from suffix candidate moved previous_root='' id
+  local -a targets=() blocked=()
+  [ ! -L "$root/.bare/worktrees" ] ||
+    _gwt_err "cannot verify worktree registrations: $root/.bare/worktrees" || return 1
+  _gwt_enable_globs
+
+  for admin in "$root/.bare/worktrees/"*; do
+    [ -d "$admin" ] || continue
+    [ ! -L "$admin" ] && [ ! -L "$admin/gitdir" ] && [ -f "$admin/gitdir" ] ||
+      _gwt_err "cannot verify worktree registration: $admin" || return 1
+    dotgit=$(<"$admin/gitdir")
+    case $dotgit in
+      /*/.git) wt=${dotgit%/.git} ;;
+      */.git)
+        # Relative links retain their registered paths when moved together.
+        wt=$(builtin cd -P -- "$admin/${dotgit%/.git}" 2>/dev/null && printf '%s/.' "$PWD") ||
+          continue
+        wt=${wt%/.}
+        ;;
+      *) _gwt_err "cannot verify worktree registration: $admin"; return 1 ;;
+    esac
+    if [ -e "$wt" ] || [ -L "$wt" ]; then
+      if ! _gwt_has_gitfile_at "$wt" ||
+        [ "$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" != "$admin" ]; then
+        blocked+=("$admin")
+      fi
+      continue
+    fi
+
+    # A moved worktree must match both sides of its original registration:
+    # its old location relative to the workspace, and the full old gitdir.
+    from='' suffix=${wt#/} moved='' id=${admin##*/}
+    while [ "${suffix#*/}" != "$suffix" ]; do
+      from=$from/${suffix%%/*}
+      suffix=${suffix#*/}
+      candidate=$root/$suffix
+      case $candidate in "$root/.bare"|"$root/.bare"/*) continue ;; esac
+      _gwt_matches_gitfile "$candidate" "$from/.bare/worktrees/$id" || continue
+      [ ! -e "$from/.bare/worktrees/$id" ] && [ ! -L "$from/.bare/worktrees/$id" ] ||
+        _gwt_err "the old worktree registration still exists: $from/.bare/worktrees/$id" || return 1
+      [ -z "$moved" ] || _gwt_err "several paths match worktree registration: $wt" || return 1
+      [ -z "$previous_root" ] || [ "$previous_root" = "$from" ] ||
+        _gwt_err "worktree links point to different former workspace roots" || return 1
+      moved=$candidate previous_root=$from
+    done
+    [ -z "$moved" ] || targets+=("$moved")
+  done
+
+  # Git repairs every registered path that still exists, even when explicit
+  # paths are passed. Permit an external worktree only if its original link
+  # and its registered location both identify it.
+  for admin in "${blocked[@]}"; do
+    dotgit=$(<"$admin/gitdir")
+    wt=${dotgit%/.git}
+    case $wt in
+      "$root"/*|"$previous_root"/*) ;;
+      /*)
+        if [ -n "$previous_root" ] &&
+          _gwt_matches_gitfile "$wt" "$previous_root/.bare/worktrees/${admin##*/}"; then
+          continue
+        fi
+        ;;
+    esac
+    _gwt_err "cannot safely repair: unverified worktree at $wt"
+    return 1
+  done
+  [ "${#targets[@]}" -ne 0 ] || return 0
+  git -C "$root/.bare" worktree repair -- "${targets[@]}"
+)
+
+_gwt_repair() {
+  local root arg options=1
+  if root=$(_gwt_root 2>/dev/null) && [ "$(pwd -P && printf '.')" = "$root"$'\n'. ]; then
+    if [ $# -eq 0 ]; then
+      _gwt_repair_moved "$root"
+      return
+    fi
+    # Without paths, Git uses the current directory as a repair target.
+    for arg in "$@"; do
+      if [ -z "$options" ] || [ "${arg#-}" = "$arg" ]; then
+        git worktree repair "$@"
+        return
+      fi
+      [ "$arg" != -- ] || options=''
+    done
+    git -C "$root/.bare" worktree repair "$@"
+  else
+    git worktree repair "$@"
+  fi
+}
+
 # Completion candidates, one per line, for any shell's completion to use.
 # They never fetch, and print nothing outside a workspace.
 _gwt_worktrees() {
@@ -466,7 +585,7 @@ gwt() {
   local cmd="${1-help}"
   case $cmd in
     help|-h|--help) _gwt_help ;;
-    init|clone|open|new|close) shift; "_gwt_$cmd" "$@" ;;
+    init|clone|open|new|close|repair) shift; "_gwt_$cmd" "$@" ;;
     add)
       case ${2-} in
         -c|--create) _gwt_err "use 'gwt new <branch> [<start>]' instead of 'gwt add -c'" ;;
