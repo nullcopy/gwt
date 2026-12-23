@@ -82,6 +82,12 @@ source ~/src/gwt/gwt.sh
 With a plugin manager, load `nullcopy/gwt`; `gwt.plugin.zsh` sources the
 function and registers the completion.
 
+For `gwt open`, Tab offers worktree directories, local branches without a
+worktree, and configured remotes such as `origin/`. Select a remote prefix
+and press Tab again to see that remote's branches. This also works after a
+custom directory, as in `gwt open paperplane origin/<TAB>`. Completion uses
+local refs and never fetches.
+
 Sourcing `gwt.sh` replaces any existing `gwt` alias, so load it after
 anything that defines one.
 

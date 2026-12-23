@@ -124,6 +124,8 @@ no "close in a plain repo fails" gwt close trunk
 said "not in a gwt workspace"
 is "no worktree candidates outside a workspace" "$(_gwt_worktrees 2>&1)" ""
 is "no branch candidates outside a workspace" "$(_gwt_local_branches 2>&1)" ""
+is "no remote candidates outside a workspace" "$(_gwt_remotes 2>&1)" ""
+is "no remote branch candidates outside a workspace" "$(_gwt_remote_branches origin 2>&1)" ""
 
 # --- clone
 cd "$tmp" || exit 1
@@ -547,6 +549,19 @@ is "candidates: local branches without a worktree" \
   "$(_gwt_local_branches)" \
   "$(printf '%s\n' a/b/c dirty feat/new feat/paperplane feat/remote fleeting forked from-head \
     from-root late locked moved new shared spare started untracked)"
+is "candidates: configured remote names" "$(_gwt_remotes)" "$(printf '%s\n' fork origin)"
+is "candidates: plain slash prefix is not a configured remote" \
+  "$(_gwt_remote_prefix feat/ <<< "$(_gwt_remotes)")" ""
+is "candidates: nested remote branch stays qualified" \
+  "$(_gwt_remote_prefix origin/feat/ <<< "$(_gwt_remotes)")" "origin"
+git -C "$seed" push -q origin trunk:unfetched
+git -C "$ws" remote set-head fork --auto >/dev/null
+is "candidates: origin branches omit symbolic HEAD and unfetched refs" \
+  "$(_gwt_remote_branches origin)" \
+  "$(printf '%s\n' origin/feat/paperplane origin/feat/remote origin/late origin/on-remote \
+    origin/shared origin/spare origin/trunk origin/untouched)"
+is "candidates: fork branches are scoped to fork" "$(_gwt_remote_branches fork)" \
+  "$(printf '%s\n' fork/forked fork/shared fork/trunk)"
 
 # --- init: a workspace with no remote at all
 cd "$tmp" || exit 1
@@ -590,6 +605,7 @@ gone topic
 is "no remote: close from inside ends at the root" "$PWD" "$ws"
 is "no remote: worktree candidates" "$(_gwt_worktrees)" "not-the-default"
 is "no remote: branch candidates" "$(_gwt_local_branches)" "topic"
+is "no remote: remote candidates" "$(_gwt_remotes)" ""
 ok "no remote: open brings the worktree back" gwt open topic
 is "no remote: open a local branch, directory" "$PWD" "$ws/topic"
 ok "no remote: the worktree is back with its commits" [ -f "$ws/topic/work" ]

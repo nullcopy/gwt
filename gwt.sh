@@ -61,7 +61,8 @@ Layout:
     <branch>/
 
 Completion:
-  open    worktrees and local branches without a worktree
+  open    worktrees, local branches without a worktree, and remote names
+          ending in /. After a remote prefix, only branches on that remote
   close   worktree directories
 
 Examples:
@@ -440,6 +441,23 @@ _gwt_local_branches() {
       case $'\n'$checked_out in
         *$'\n'"$branch"$'\n'*) ;;
         *) printf '%s\n' "$branch" ;;
+      esac
+    done
+}
+
+_gwt_remotes() {
+  local root
+  root=$(_gwt_root 2>/dev/null) || return 1
+  git -C "$root" remote
+}
+
+_gwt_remote_branches() {
+  local root ref
+  root=$(_gwt_root 2>/dev/null) || return 1
+  git -C "$root" for-each-ref --format='%(symref) %(refname)' "refs/remotes/$1/" |
+    while IFS= read -r ref; do
+      case $ref in
+        ' refs/remotes/'*) printf '%s\n' "${ref# refs/remotes/}" ;;
       esac
     done
 }

@@ -26,11 +26,19 @@ fi
 
 case $words[2] in
   open)
-    local -a worktrees branches groups
+    local -a worktrees branches remotes groups
+    local remote
     (( CURRENT == 3 || CURRENT == 4 )) || return 1
     if (( CURRENT == 3 )) && [[ $PREFIX == -* ]]; then
       items=('-:the previous worktree')
       _describe -t options 'option' items
+      return
+    fi
+    remotes=(${(f)"$(_gwt_remotes 2>/dev/null)"})
+    remote=$(_gwt_remote_prefix "$PREFIX" <<< "${(F)remotes}")
+    if [[ -n $remote ]]; then
+      items=(${(f)"$(_gwt_remote_branches "$remote" 2>/dev/null)"})
+      _wanted remote-branches expl 'remote branch' compadd -a items
       return
     fi
     if (( CURRENT == 3 )); then
@@ -38,7 +46,11 @@ case $words[2] in
       groups+=('worktrees:worktree:compadd -a worktrees')
     fi
     branches=(${(f)"$(_gwt_local_branches 2>/dev/null)"})
-    groups+=('local-branches:local branch:compadd -a branches')
+    remotes=("${(@)^remotes}/")
+    groups+=(
+      'local-branches:local branch:compadd -a branches'
+      "remotes:remote:compadd -S '' -a remotes"
+    )
     _alternative "$groups[@]"
     ;;
   close)
