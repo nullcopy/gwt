@@ -74,7 +74,7 @@ gone() { # gone <branch>: its worktree is gone, and its local branch is kept
 }
 
 # --- two remotes. origin's default branch is `trunk` (so nothing can assume
-# `main`); it also has on-remote, spare, via-switch, feat/remote, feat/paperplane
+# `main`); it also has on-remote, spare, untouched, feat/remote, feat/paperplane
 # and shared. fork has forked and shared. $seed is a plain repository used to push
 # to both.
 remote=$tmp/remote.git fork=$tmp/fork.git seed=$tmp/seed ws=$tmp/remote
@@ -84,14 +84,14 @@ git init -q -b trunk "$seed"
 git -C "$seed" remote add origin "$remote"
 commit "$seed" one
 git -C "$seed" branch spare
-git -C "$seed" branch via-switch
+git -C "$seed" branch untouched
 git -C "$seed" branch feat/remote
 git -C "$seed" branch feat/paperplane
 git -C "$seed" branch shared
 git -C "$seed" switch -q -c on-remote
 commit "$seed" two
 git -C "$seed" switch -q trunk
-git -C "$seed" push -q origin trunk spare via-switch feat/remote feat/paperplane shared on-remote
+git -C "$seed" push -q origin trunk spare untouched feat/remote feat/paperplane shared on-remote
 git -C "$seed" push -q "$fork" trunk shared trunk:forked
 
 # --- sourcing: an existing `gwt` alias is replaced by the function
@@ -113,17 +113,17 @@ is "help: --help" "$(gwt --help)" "$help"
 
 # --- outside a workspace
 cd "$tmp" || exit 1
-no "add outside a repo fails" gwt add x
+no "open outside a repo fails" gwt open x
 said "not in a gwt workspace"
 cd "$seed" || exit 1
-no "add in a plain repo fails" gwt add x
+no "new in a plain repo fails" gwt new x
 said "not in a gwt workspace"
-no "switch in a plain repo fails" gwt switch trunk
+no "open in a plain repo fails" gwt open trunk
 said "not in a gwt workspace"
-no "remove in a plain repo fails" gwt remove trunk
+no "close in a plain repo fails" gwt close trunk
 said "not in a gwt workspace"
 is "no worktree candidates outside a workspace" "$(_gwt_worktrees 2>&1)" ""
-is "no branch candidates outside a workspace" "$(_gwt_branches 2>&1)" ""
+is "no branch candidates outside a workspace" "$(_gwt_local_branches 2>&1)" ""
 
 # --- clone
 cd "$tmp" || exit 1
@@ -158,284 +158,359 @@ no "clone: no arguments" gwt clone
 git init -q --bare "$tmp/empty.git"
 ok "clone: empty remote succeeds" gwt clone "$tmp/empty.git" empty
 said "cloned an empty repository"
+said "gwt new <branch>"
 ok "clone: empty remote keeps .bare" [ -f "$tmp/empty/.bare/HEAD" ]
 is "clone: empty remote creates no worktree" \
   "$(git -C "$tmp/empty" worktree list --porcelain | grep -c '^worktree ')" "1"
 cd "$tmp/empty" || exit 1
-ok "clone: empty remote then add -c" gwt add -c first
-ok "clone: empty remote then add -c: worktree" [ -e "$tmp/empty/first/.git" ]
-is "clone: empty remote then add -c: unborn branch" \
+ok "clone: empty remote then new" gwt new first
+is "clone: empty remote then new: enters the worktree" "$PWD" "$tmp/empty/first"
+is "clone: empty remote then new: unborn branch" \
   "$(git -C "$tmp/empty/first" symbolic-ref HEAD)" "refs/heads/first"
 cd "$tmp" || exit 1
 
-# --- add, from a subdirectory of a worktree
+# --- open, from a subdirectory of a worktree
 git -C "$seed" switch -q -c late
 commit "$seed" late-file
 git -C "$seed" switch -q trunk
 git -C "$seed" push -q origin late
 mkdir "$ws/trunk/sub"
 cd "$ws/trunk/sub" || exit 1
-ok "add: branch on one remote" gwt add on-remote
-is "add: does not cd" "$PWD" "$ws/trunk/sub"
-ok "add: remote branch checked out" [ -f "$ws/on-remote/two" ]
-is "add: remote branch is tracked" \
+ok "open: branch on one remote" gwt open on-remote
+is "open: enters the worktree" "$PWD" "$ws/on-remote"
+ok "open: remote branch checked out" [ -f "$ws/on-remote/two" ]
+is "open: remote branch is tracked" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'on-remote@{upstream}')" "origin/on-remote"
-no "add: existing worktree fails" gwt add on-remote
-said "already exists"
-no "add: does not fetch" git -C "$ws" show-ref --verify --quiet refs/remotes/origin/late
+ok "open: existing worktree is reused" gwt open on-remote
+no "open: unfetched branch fails" gwt open late
+said "gwt new late"
+no "open: does not fetch" git -C "$ws" show-ref --verify --quiet refs/remotes/origin/late
 git -C "$ws" fetch -q origin
-ok "add: branch fetched by the user" gwt add late
-ok "add: fetched branch checked out" [ -f "$ws/late/late-file" ]
-is "add: fetched branch is tracked" \
+ok "open: branch fetched by the user" gwt open late
+ok "open: fetched branch checked out" [ -f "$ws/late/late-file" ]
+is "open: fetched branch is tracked" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'late@{upstream}')" "origin/late"
 
 # A new branch starts at the current HEAD, like `git switch -c`.
 cd "$ws/on-remote" || exit 1
-no "add: a name that is not a branch fails" gwt add new
-said "gwt add -c new"
-no "add: a name that is not a branch creates nothing" [ -e "$ws/new" ]
-ok "add -c: new branch, inside a worktree" gwt add -c new
-is "add -c: does not cd" "$PWD" "$ws/on-remote"
-is "add -c: new branch starts at that worktree's HEAD" \
+no "open: a name that is not a branch fails" gwt open new
+said "gwt new new"
+no "open: a name that is not a branch creates nothing" [ -e "$ws/new" ]
+ok "new: new branch, inside a worktree" gwt new new
+is "new: enters the worktree" "$PWD" "$ws/new"
+is "new: new branch starts at that worktree's HEAD" \
   "$(git -C "$ws" rev-parse new)" "$(git -C "$ws" rev-parse on-remote)"
-no "add -c: new branch has no upstream" \
+no "new: new branch has no upstream" \
   git -C "$ws" rev-parse --verify --quiet 'new@{upstream}'
-ok "add -c <new> <start>" gwt add -c started trunk
-is "add -c <new> <start>: new branch starts there" \
+ok "new <branch> <start>" gwt new started trunk
+is "new <branch> <start>: new branch starts there" \
   "$(git -C "$ws" rev-parse started)" "$(git -C "$ws" rev-parse trunk)"
-ok "add --create" gwt add --create long-flag 'HEAD'
-is "add --create: <start> is resolved in the current worktree" \
-  "$(git -C "$ws" rev-parse long-flag)" "$(git -C "$ws" rev-parse on-remote)"
+cd "$ws/on-remote" || exit 1
+ok "new: explicit HEAD" gwt new from-head HEAD
+is "new: <start> is resolved in the current worktree" \
+  "$(git -C "$ws" rev-parse from-head)" "$(git -C "$ws" rev-parse on-remote)"
+git -C "$ws/on-remote" switch -q --detach trunk
+git -C "$ws/on-remote" switch -q on-remote
+cd "$ws/on-remote" || exit 1
+ok "new: - starts from the previous checkout" gwt new from-previous -
+is "new: - resolves in the current worktree" \
+  "$(git rev-parse HEAD)" "$(git -C "$ws" rev-parse trunk)"
+ok "new: close the previous-checkout fixture" gwt close from-previous
+git -C "$ws" branch -D from-previous >/dev/null
 cd "$ws" || exit 1
-ok "add -c: new branch, at the workspace root" gwt add -c from-root
-is "add -c: new branch starts at the default branch" \
+ok "new: new branch, at the workspace root" gwt new from-root
+is "new: at the root, the branch starts at the default branch" \
   "$(git -C "$ws" rev-parse from-root)" "$(git -C "$ws" rev-parse trunk)"
-no "add -c: existing branch fails" gwt add -c on-remote
+no "new: existing branch fails" gwt new on-remote
 said "already exists"
-no "add -c: no name" gwt add -c
-no "add: -c after the branch" gwt add other -c
-no "add: too many arguments" gwt add -c other trunk extra
-no "add: unknown flag" gwt add -x other
-no "add: bad arguments create nothing" [ -e "$ws/other" ]
+no "new: no name" gwt new
+no "new: too many arguments" gwt new other trunk extra
+no "new: unknown flag" gwt new -x other
+no "new: unknown start fails" gwt new other absent-ref
+no "new: bad arguments create nothing" [ -e "$ws/other" ]
+mkdir "$ws/occupied"
+touch "$ws/occupied/.hidden"
+set -o noglob
+no "new: nonempty destination fails" gwt new occupied
+set +o noglob
+no "new: an occupied destination creates no branch" \
+  git -C "$ws" show-ref --verify --quiet refs/heads/occupied
+touch "$ws/regular"
+ln -s "$ws/missing" "$ws/dangling"
+no "new: a regular file blocks a nested destination" gwt new regular/topic
+no "new: a regular file ancestor creates no branch" \
+  git -C "$ws" show-ref --verify --quiet refs/heads/regular/topic
+no "new: a dangling symlink blocks a nested destination" gwt new dangling/topic
+no "new: a dangling ancestor creates no branch" \
+  git -C "$ws" show-ref --verify --quiet refs/heads/dangling/topic
+no "open: a regular file blocks a custom destination" gwt open regular/sub origin/untouched
+no "open: a regular file ancestor creates no branch" \
+  git -C "$ws" show-ref --verify --quiet refs/heads/untouched
+no "open: a regular file ancestor leaves no upstream config" \
+  git -C "$ws" config --get branch.untouched.remote
+is "new: failures leave the shell in place" "$PWD" "$ws/from-root"
 
 git -C "$ws" branch --no-track local-only origin/on-remote
-ok "add: existing local branch" gwt add local-only
-is "add: existing local branch is checked out as it was" \
+ok "open: existing local branch" gwt open local-only
+is "open: existing local branch is checked out as it was" \
   "$(git -C "$ws/local-only" rev-parse HEAD)" "$(git -C "$ws" rev-parse origin/on-remote)"
-is "add: existing local branch is on the branch" \
+is "open: existing local branch is on the branch" \
   "$(git -C "$ws/local-only" symbolic-ref HEAD)" "refs/heads/local-only"
-no "add: no arguments" gwt add
+no "open: no arguments" gwt open
 
-# --- add with a second remote
+# --- open with a second remote
 git -C "$ws" remote add fork "$fork"
 git -C "$ws" fetch -q fork
-ok "add: <remote>/<branch>" gwt add fork/forked
-ok "add: <remote>/<branch> lives at <root>/<branch>" [ -e "$ws/forked/.git" ]
-is "add: <remote>/<branch> tracks that remote" \
+ok "open: <remote>/<branch>" gwt open fork/forked
+is "open: <remote>/<branch> lives at <root>/<branch>" "$PWD" "$ws/forked"
+is "open: <remote>/<branch> tracks that remote" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'forked@{upstream}')" "fork/forked"
-ok "add: bare name on exactly one of two remotes" gwt add spare
-is "add: bare name tracks the remote that has it" \
+ok "open: bare name on exactly one of two remotes" gwt open spare
+is "open: bare name tracks the remote that has it" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'spare@{upstream}')" "origin/spare"
-no "add: bare name on several remotes fails" gwt add shared
+no "open: bare name on several remotes fails" gwt open shared
 said "several remotes"
-no "add: ambiguous name creates nothing" [ -e "$ws/shared" ]
-ok "add: qualified name resolves the ambiguity" gwt add fork/shared
-is "add: qualified name tracks the named remote" \
+said "use <remote>/shared"
+no "open: ambiguous name creates nothing" [ -e "$ws/shared" ]
+is "open: ambiguity leaves the shell in place" "$PWD" "$ws/spare"
+ok "open: qualified name resolves the ambiguity" gwt open fork/shared
+is "open: qualified name tracks the named remote" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'shared@{upstream}')" "fork/shared"
 
-# --- add with a custom directory
-ok "add <dir> <branch>" gwt add paperplane origin/feat/paperplane
-ok "add <dir>: worktree uses the custom directory" [ -e "$ws/paperplane/.git" ]
-no "add <dir>: worktree does not use the branch path" [ -e "$ws/feat/paperplane" ]
-is "add <dir>: local branch keeps its name" \
+ok "open: exact local branch takes precedence over remote ambiguity" gwt open shared
+is "open: reuses the worktree tracking one of the remotes" "$PWD" "$ws/shared"
+no "open: an explicitly requested remote with a conflicting upstream fails" gwt open origin/shared
+said "local branch 'shared' does not track 'origin/shared'"
+no "open: symbolic remote HEAD is not a branch" gwt open origin/HEAD
+
+# --- open with a custom directory
+ok "open <dir> <branch>" gwt open paperplane origin/feat/paperplane
+is "open <dir>: enters the custom directory" "$PWD" "$ws/paperplane"
+no "open <dir>: worktree does not use the branch path" [ -e "$ws/feat/paperplane" ]
+is "open <dir>: local branch keeps its name" \
   "$(git -C "$ws/paperplane" symbolic-ref HEAD)" "refs/heads/feat/paperplane"
-is "add <dir>: local branch tracks the remote branch" \
+is "open <dir>: local branch tracks the remote branch" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'feat/paperplane@{upstream}')" "origin/feat/paperplane"
-is "add <dir>: remote branch checked out" \
+is "open <dir>: remote branch checked out" \
   "$(git -C "$ws/paperplane" rev-parse HEAD)" "$(git -C "$ws" rev-parse origin/feat/paperplane)"
-is "add <dir>: worktree candidates use the custom directory" \
+is "open <dir>: worktree candidates use the custom directory" \
   "$(_gwt_worktrees | grep -F paperplane)" "paperplane"
-is "add <dir>: branch candidates omit a branch with a custom worktree" \
-  "$(_gwt_branches | grep -F feat/paperplane)" ""
-ok "add <dir>: switch uses the custom directory" gwt switch paperplane
-is "add <dir>: switch directory" "$PWD" "$ws/paperplane"
-cd "$ws" || exit 1
-ok "add <dir>: remove uses the custom directory" gwt remove paperplane
-no "add <dir>: custom worktree removed" [ -e "$ws/paperplane" ]
-ok "add <dir>: full branch name kept" \
+is "open <dir>: branch candidates omit a branch with a custom worktree" \
+  "$(_gwt_local_branches | grep -F feat/paperplane)" ""
+ok "open <dir>: repeating the same request succeeds" gwt open paperplane origin/feat/paperplane
+ok "open <dir>: opening by directory works" gwt open paperplane
+ok "open <dir>: opening by branch works" gwt open feat/paperplane
+ok "open <dir>: opening by qualified branch works" gwt open origin/feat/paperplane
+is "open <dir>: every form reuses the custom directory" "$PWD" "$ws/paperplane"
+no "open <dir>: another branch in the directory fails" gwt open paperplane on-remote
+said "$ws/paperplane"
+no "open <dir>: a branch already checked out elsewhere fails" gwt open other feat/paperplane
+said "$ws/paperplane"
+no "open <dir>: an already checked out branch creates no directory" [ -e "$ws/other" ]
+git -C "$ws" branch paperplane
+ok "open <dir>: directory is preferred over an exact local branch" gwt open paperplane
+is "open <dir>: the preferred directory is still on the same branch" \
+  "$(git symbolic-ref HEAD)" "refs/heads/feat/paperplane"
+git -C "$ws/paperplane" switch -q --detach
+ok "open <dir>: a detached worktree is navigable by directory" gwt open paperplane
+no "open <dir>: a detached worktree cannot be repointed" gwt open paperplane feat/paperplane
+said "detached HEAD"
+ok "open <dir>: close uses the custom directory" gwt close paperplane
+no "open <dir>: custom worktree removed" [ -e "$ws/paperplane" ]
+git -C "$ws" branch -D paperplane >/dev/null
+ok "open <dir>: full branch name kept" \
   git -C "$ws" show-ref --verify --quiet refs/heads/feat/paperplane
-is "add <dir>: branch offered again after removal" \
-  "$(_gwt_branches | grep -F feat/paperplane)" "feat/paperplane"
-no "add <dir>: missing branch fails" gwt add short origin/no-such-branch
-no "add <dir>: missing branch creates no directory" [ -e "$ws/short" ]
-no "add <dir>: empty directory fails" gwt add '' origin/feat/paperplane
-no "add <dir>: absolute directory fails" gwt add "$tmp/outside" origin/feat/paperplane
-no "add <dir>: parent directory fails" gwt add ../outside origin/feat/paperplane
-no "add <dir>: too many arguments" gwt add short origin/feat/paperplane extra
+is "open <dir>: branch offered again after closing" \
+  "$(_gwt_local_branches | grep -F feat/paperplane)" "feat/paperplane"
+ok "open <dir>: a branch tracking the requested remote can be reopened" \
+  gwt open 'a custom dir' origin/feat/paperplane
+ok "open <dir>: equivalent directory spelling can be reopened" \
+  gwt open './a custom dir/' feat/paperplane
+is "open <dir>: spaces in the directory name are preserved" "$PWD" "$ws/a custom dir"
+ok "open: set the custom directory as the previous worktree" gwt open trunk
+mv "$ws/a custom dir" "$tmp/moved-custom"
+git -C "$seed" worktree add -q --detach "$ws/a custom dir" trunk
+no "open: a foreign worktree at a registered path fails by directory" gwt open 'a custom dir'
+said "worktree link does not match"
+no "open: a foreign worktree at a registered path fails by branch" gwt open feat/paperplane
+no "open: a foreign worktree cannot satisfy an explicit directory" \
+  gwt open 'a custom dir' feat/paperplane
+no "open -: a foreign worktree cannot become the previous worktree" gwt open -
+is "open: refuses the foreign checkout without changing directory" "$PWD" "$ws/trunk"
+git -C "$seed" worktree remove "$ws/a custom dir"
+mkdir "$ws/a custom dir"
+cp "$ws/on-remote/.git" "$ws/a custom dir/.git"
+no "open: a gitfile pointing to another worktree in the same repo fails" gwt open 'a custom dir'
+rm "$ws/a custom dir/.git"
+rmdir "$ws/a custom dir"
+mv "$tmp/moved-custom" "$ws/a custom dir"
+ok "open -: the restored previous worktree can be entered" gwt open -
+ok "open <dir>: close a directory with spaces" gwt close 'a custom dir'
+newline_dir=$'a custom dir\n'
+mkdir "$ws/$newline_dir"
+set -o noglob
+ok "open <dir>: use an empty directory ending in a newline with globbing disabled" \
+  gwt open "$newline_dir" feat/paperplane
+set +o noglob
+ok "open <dir>: reopen a directory ending in a newline by name" gwt open "$newline_dir"
+ok "open <dir>: reopen a directory ending in a newline by branch" gwt open feat/paperplane
+is "open <dir>: trailing newline is preserved" "$PWD" "$ws/$newline_dir"
+ok "close: remove a directory ending in a newline" gwt close "$newline_dir"
+is "close: leaves the removed worktree" "$PWD" "$ws"
+no "open <dir>: missing branch fails" gwt open short origin/no-such-branch
+no "open <dir>: missing branch creates no directory" [ -e "$ws/short" ]
+no "open <dir>: empty directory fails" gwt open '' origin/feat/paperplane
+no "open <dir>: absolute directory fails" gwt open "$tmp/outside" origin/feat/paperplane
+no "open <dir>: parent directory fails" gwt open ../outside origin/feat/paperplane
+no "open <dir>: too many arguments" gwt open short origin/feat/paperplane extra
+ln -s "$tmp" "$ws/outside"
+no "open <dir>: a symlink cannot place a worktree outside the workspace" \
+  gwt open outside/paperplane feat/paperplane
+said "outside the workspace"
+no "open <dir>: creates nothing outside the workspace" [ -e "$tmp/paperplane" ]
 
-# --- switch: an existing worktree
-cd "$ws/trunk/sub" || exit 1
-no "switch -: fails before any switch" gwt switch -
+# --- open -: the worktree that the last open or new left
+unset _gwt_prev
+cd "$ws" || exit 1
+no "open -: fails before leaving a worktree" gwt open -
 said "no previous worktree"
-ok "switch" gwt switch on-remote
-is "switch: changes directory" "$PWD" "$ws/on-remote"
-no "switch: a name that is not a branch fails" gwt switch nope
-said "gwt add nope"
-is "switch: stays put on failure" "$PWD" "$ws/on-remote"
-no "switch: a name that is not a branch creates nothing" [ -e "$ws/nope" ]
-no "switch: no arguments" gwt switch
-no "switch: too many arguments" gwt switch trunk late
-is "switch: stays put on bad arguments" "$PWD" "$ws/on-remote"
-
-# --- switch: a branch without a worktree is not given one
-no "switch: branch without a worktree fails" gwt switch via-switch
-said "gwt add via-switch"
-no "switch: branch without a worktree creates nothing" [ -e "$ws/via-switch" ]
-no "switch: branch without a worktree creates no local branch" \
-  git -C "$ws" show-ref --verify --quiet refs/heads/via-switch
-is "switch: stays put when there is no worktree" "$PWD" "$ws/on-remote"
-no "switch -c" gwt switch -c created
-no "switch -c: creates nothing" [ -e "$ws/created" ]
-cd "$ws" || exit 1
-ok "switch: from the workspace root" gwt switch trunk
-is "switch: from the workspace root, directory" "$PWD" "$ws/trunk"
-
-# --- switch -: the worktree that the last switch left
+ok "open: from the workspace root" gwt open trunk
+is "open: from the workspace root, directory" "$PWD" "$ws/trunk"
 cd "$ws/trunk/sub" || exit 1
-ok "switch: leaving a subdirectory" gwt switch on-remote
-ok "switch -" gwt switch -
-is "switch -: goes to the root of the previous worktree" "$PWD" "$ws/trunk"
-ok "switch -: twice" gwt switch -
-is "switch -: twice returns" "$PWD" "$ws/on-remote"
-ok "switch: to the current worktree" gwt switch on-remote
-ok "switch -: after a switch that went nowhere" gwt switch -
-is "switch -: a switch that went nowhere is not remembered" "$PWD" "$ws/trunk"
-no "switch: failing" gwt switch nope
-ok "switch -: after a failed switch" gwt switch -
-is "switch -: a failed switch is not remembered" "$PWD" "$ws/on-remote"
+ok "open: leaving a subdirectory" gwt open on-remote
+ok "open -" gwt open -
+is "open -: goes to the root of the previous worktree" "$PWD" "$ws/trunk"
+ok "open -: twice" gwt open -
+is "open -: twice returns" "$PWD" "$ws/on-remote"
+ok "open: to the current worktree" gwt open on-remote
+ok "open -: after an open that went nowhere" gwt open -
+is "open -: an open that went nowhere is not remembered" "$PWD" "$ws/trunk"
+no "open: unknown name fails" gwt open nope
+no "new: unknown start fails" gwt new nope unknown
+is "open and new: failures leave the shell in place" "$PWD" "$ws/trunk"
+ok "open -: after failures" gwt open -
+is "open -: failures are not remembered" "$PWD" "$ws/on-remote"
 cd "$ws/late" || exit 1
-ok "switch -: after a plain cd" gwt switch -
-is "switch -: a plain cd is not remembered" "$PWD" "$ws/trunk"
-ok "switch -: remembers the worktree a plain cd went to" gwt switch -
-is "switch -: back to where the cd went" "$PWD" "$ws/late"
+ok "open -: after a plain cd" gwt open -
+is "open -: a plain cd is not remembered" "$PWD" "$ws/trunk"
+ok "open -: remembers the worktree a plain cd went to" gwt open -
+is "open -: back to where the cd went" "$PWD" "$ws/late"
 cd "$ws" || exit 1
-ok "switch -: from the workspace root" gwt switch -
-is "switch -: from the workspace root, directory" "$PWD" "$ws/trunk"
-ok "switch: a new worktree is remembered" \
-  eval 'gwt add -c fleeting && gwt switch fleeting && gwt switch -'
-is "switch -: back from a new worktree" "$PWD" "$ws/trunk"
-ok "switch -: to the new worktree" gwt switch -
-git -C "$ws" worktree remove "$ws/trunk"
-no "switch -: the previous worktree is gone" gwt switch -
+ok "open -: from the workspace root" gwt open -
+is "open -: from the workspace root, directory" "$PWD" "$ws/trunk"
+ok "new: create a worktree to test history" gwt new fleeting
+ok "open -: back from a new worktree" gwt open -
+is "open -: returns to the worktree new left" "$PWD" "$ws/trunk"
+ok "open -: to the new worktree" gwt open -
+ok "close: close the previous worktree" gwt close trunk
+no "open -: the previous worktree is gone" gwt open -
 said "is gone"
-is "switch -: stays put when it is gone" "$PWD" "$ws/fleeting"
-git -C "$ws" worktree add -q "$ws/trunk" trunk 2>/dev/null
+is "open -: stays put when it is gone" "$PWD" "$ws/fleeting"
+no "open -: does not recreate the previous worktree" [ -e "$ws/trunk" ]
+ok "open: back to the default branch" gwt open trunk
 mkdir "$ws/trunk/sub"
-no "add -c -" gwt add -c -
-no "switch - <extra>" gwt switch - trunk
-no "add -" gwt add -
-ok "switch: back to the default branch" gwt switch trunk
+no "new -" gwt new -
+no "open - <extra>" gwt open - trunk
 
-# --- remove: the worktree goes, the branch stays
-ok "remove" gwt remove from-root
+# --- close: the worktree goes, the branch stays
+ok "close" gwt close from-root
 gone from-root
-ok "remove: several in a row" \
-  eval 'gwt remove started && gwt remove long-flag && gwt remove fleeting'
+ok "close: several in a row" \
+  eval 'gwt close started && gwt close from-head && gwt close fleeting'
 gone started
-gone long-flag
+gone from-head
 gone fleeting
-ok "remove: tracking branches" \
-  eval 'gwt remove late && gwt remove forked && gwt remove spare && gwt remove shared'
+ok "close: tracking branches" \
+  eval 'gwt close late && gwt close forked && gwt close spare && gwt close shared'
 gone late
 gone forked
 gone spare
 gone shared
 
-# --- remove: unmerged commits are not a reason to refuse; they stay on the branch
+# --- close: unmerged commits stay on the branch
 commit "$ws/new" work
 work=$(git -C "$ws" rev-parse new)
-ok "remove: unmerged commits, inside the worktree" \
-  eval 'mkdir "$ws/new/deep" && cd "$ws/new/deep" && gwt remove new'
+ok "close: unmerged commits, inside the worktree" \
+  eval 'mkdir "$ws/new/deep" && cd "$ws/new/deep" && gwt close new'
 gone new
-is "remove: from a subdirectory of the worktree, ends at the root" "$PWD" "$ws"
-is "remove: the branch keeps its commits" "$(git -C "$ws" rev-parse new)" "$work"
-ok "remove: add brings the worktree back" gwt add new
-ok "remove: the worktree is back with its commits" [ -f "$ws/new/work" ]
-ok "remove: again" gwt remove new
+is "close: from a subdirectory of the worktree, ends at the root" "$PWD" "$ws"
+is "close: the branch keeps its commits" "$(git -C "$ws" rev-parse new)" "$work"
+ok "close: open brings the worktree back" gwt open new
+ok "close: the worktree is back with its commits" [ -f "$ws/new/work" ]
+ok "close: again" gwt close new
 gone new
 
-# --- remove: uncommitted changes, run from inside the worktree
-ok "add dirty" gwt add -c dirty
-cd "$ws/dirty" || exit 1
+# --- close: uncommitted changes, run from inside the worktree
+ok "new dirty" gwt new dirty
 echo change >>one
-no "remove: refuses uncommitted changes" gwt remove dirty
+no "close: refuses uncommitted changes" gwt close dirty
 said "--force"
 kept dirty
-is "remove: refusal does not cd" "$PWD" "$ws/dirty"
-ok "remove -f: uncommitted changes" gwt remove -f dirty
+is "close: refusal does not cd" "$PWD" "$ws/dirty"
+ok "close -f: uncommitted changes" gwt close -f dirty
 gone dirty
-is "remove: from inside the worktree, ends at the root" "$PWD" "$ws"
+is "close: from inside the worktree, ends at the root" "$PWD" "$ws"
 
-# --- remove: untracked files
-ok "add untracked" gwt add -c untracked
+# --- close: untracked files
+ok "new untracked" gwt new untracked
 echo new >"$ws/untracked/new-file"
-no "remove: refuses untracked files" gwt remove untracked
+no "close: refuses untracked files" gwt close untracked
 said "--force"
 kept untracked
-ok "remove <branch> --force: untracked files" gwt remove untracked --force
+ok "close <worktree> --force: untracked files" gwt close untracked --force
 gone untracked
 
-# --- remove: a locked worktree needs -f twice, as in git
-ok "add locked" gwt add -c locked
+# --- close: a locked worktree needs -f twice, as in git
+ok "new locked" gwt new locked
 git -C "$ws" worktree lock "$ws/locked"
-no "remove: refuses a locked worktree" gwt remove locked
-no "remove -f: refuses a locked worktree" gwt remove -f locked
+no "close: refuses a locked worktree" gwt close locked
+no "close -f: refuses a locked worktree" gwt close -f locked
 kept locked
-ok "remove -f -f: a locked worktree" gwt remove -f -f locked
+ok "close -f -f: a locked worktree" gwt close -f -f locked
 gone locked
 
-# --- remove: a worktree that has another branch checked out
-ok "add moved" gwt add -c moved
+# --- close: a detached worktree
+ok "new moved" gwt new moved
 git -C "$ws/moved" switch -q --detach
-ok "remove: a worktree that is not on its branch" gwt remove moved
+ok "close: a worktree that is not on its branch" gwt close moved
 gone moved
 
-# --- remove: the default branch is a worktree like any other
-ok "remove: the default branch" gwt remove trunk
+# --- close: the default branch is a worktree like any other
+ok "close: the default branch" gwt close trunk
 gone trunk
-ok "remove: add the default branch back" gwt add trunk
+ok "close: open the default branch again" gwt open trunk
 kept trunk
 mkdir "$ws/trunk/sub"
 
-# --- remove: bad arguments
-no "remove: unknown branch fails" gwt remove nope
+# --- close: bad arguments
+no "close: unknown directory fails" gwt close nope
 said "no worktree for 'nope'"
-no "remove: no arguments" gwt remove
-no "remove: unknown flag" gwt remove -x on-remote
+no "close: no arguments" gwt close
+no "close: unknown flag" gwt close -x on-remote
 kept on-remote
 
 # --- branch names with slashes
 cd "$ws/trunk" || exit 1
-ok "slash: add remote branch" gwt add feat/remote
+ok "slash: open remote branch" gwt open feat/remote
 is "slash: remote branch is tracked" \
   "$(git -C "$ws" rev-parse --abbrev-ref 'feat/remote@{upstream}')" "origin/feat/remote"
-ok "slash: add new branch" gwt add -c feat/new
+ok "slash: create new branch" gwt new feat/new
 ok "slash: worktree path is the branch name" [ -e "$ws/feat/new/.git" ]
-ok "slash: switch" gwt switch feat/new
-is "slash: switch directory" "$PWD" "$ws/feat/new"
-ok "slash: switch - away and back" eval 'gwt switch - && gwt switch -'
-is "slash: switch - directory" "$PWD" "$ws/feat/new"
-ok "slash: remove from inside" gwt remove feat/new
+ok "slash: open" gwt open feat/new
+is "slash: open directory" "$PWD" "$ws/feat/new"
+ok "slash: open - away and back" eval 'gwt open - && gwt open -'
+is "slash: open - directory" "$PWD" "$ws/feat/new"
+ok "slash: close from inside" gwt close feat/new
 gone feat/new
-ok "slash: remove keeps a parent that is still in use" [ -e "$ws/feat/remote/.git" ]
+ok "slash: close keeps a parent that is still in use" [ -e "$ws/feat/remote/.git" ]
 is "slash: worktree candidates" "$(_gwt_worktrees | sort)" \
   "$(printf '%s\n' feat/remote local-only on-remote trunk)"
-ok "slash: remove the last one" gwt remove feat/remote
+ok "slash: close the last one" gwt close feat/remote
 gone feat/remote
-no "slash: remove removes the empty parent" [ -e "$ws/feat" ]
-ok "slash: add nested" gwt add -c a/b/c
-ok "slash: remove nested" gwt remove a/b/c
-no "slash: remove removes all empty parents" [ -e "$ws/a" ]
+no "slash: close removes the empty parent" [ -e "$ws/feat" ]
+ok "slash: new nested" gwt new a/b/c
+ok "slash: close nested" gwt close a/b/c
+no "slash: close removes all empty parents" [ -e "$ws/a" ]
 
 # --- pass-through
 cd "$ws" || exit 1
@@ -444,17 +519,34 @@ ok "pass-through: arguments" gwt lock --reason testing on-remote
 is "pass-through: took effect" \
   "$(git worktree list --porcelain | grep -c '^locked testing$')" "1"
 ok "pass-through: unlock" gwt unlock on-remote
+ok "pass-through: move" gwt move on-remote moved-by-git
+ok "open: branch finds a worktree moved by Git" gwt open on-remote
+is "open: entered the moved directory" "$PWD" "$ws/moved-by-git"
+cd "$ws" || exit 1
+ok "pass-through: move back" gwt move moved-by-git on-remote
+ok "pass-through: prune" gwt prune
 no "pass-through: git's own failure" gwt no-such-subcommand
+no "migration: add" gwt add legacy trunk
+said "gwt open [<dir>] <branch>"
+no "migration: add creates nothing" [ -e "$ws/legacy" ]
+no "migration: add -c" gwt add -c legacy
+said "gwt new <branch> [<start>]"
+no "migration: add --create" gwt add --create legacy
+said "gwt new <branch> [<start>]"
+no "migration: switch" gwt switch trunk
+said "gwt open <worktree>"
+no "migration: remove" gwt remove -f trunk
+said "gwt close [-f] <worktree>"
+kept trunk
 
 # --- completion candidates
 cd "$ws/trunk/sub" || exit 1
 is "candidates: worktrees" "$(_gwt_worktrees | sort)" \
   "$(printf '%s\n' local-only on-remote trunk)"
-git -C "$seed" push -q origin trunk:unfetched
-is "candidates: branches without a worktree, local or on a remote, without fetching" \
-  "$(_gwt_branches)" \
-  "$(printf '%s\n' a/b/c dirty feat/new feat/paperplane feat/remote fleeting forked from-root \
-    late locked long-flag moved new shared spare started untracked via-switch)"
+is "candidates: local branches without a worktree" \
+  "$(_gwt_local_branches)" \
+  "$(printf '%s\n' a/b/c dirty feat/new feat/paperplane feat/remote fleeting forked from-head \
+    from-root late locked moved new shared spare started untracked)"
 
 # --- init: a workspace with no remote at all
 cd "$tmp" || exit 1
@@ -471,26 +563,35 @@ mkdir "$tmp/here"
 cd "$tmp/here" || exit 1
 ok "init: current directory" gwt init
 ok "init: current directory, worktree" [ -e "$tmp/here/not-the-default/.git" ]
-ok "init: add before the first commit" gwt add -c second
-ok "init: add before the first commit, worktree" [ -e "$tmp/here/second/.git" ]
+ok "init: open the unborn branch with an explicit directory" \
+  gwt open not-the-default not-the-default
+cd "$tmp/here" || exit 1
+ok "init: rename the worktree of an unborn branch" gwt move not-the-default renamed
+ok "init: find the renamed worktree by its unborn branch" gwt open not-the-default
+is "init: enters the renamed worktree" "$PWD" "$tmp/here/renamed"
+no "init: cannot create a second worktree for the same unborn branch" gwt new not-the-default
+said "already exists"
+no "init: rejecting an existing unborn branch creates no directory" [ -e "$tmp/here/not-the-default" ]
+ok "init: new before the first commit" gwt new second
+ok "init: new before the first commit, worktree" [ -e "$tmp/here/second/.git" ]
 
 cd "$ws/not-the-default" || exit 1
 commit "$ws/not-the-default" first
-no "no remote: switch - does not go to another workspace" gwt switch -
+no "no remote: open - does not go to another workspace" gwt open -
 said "no previous worktree"
-ok "no remote: add" gwt add -c topic
+ok "no remote: new" gwt new topic
 is "no remote: new branch starts at the current HEAD" \
   "$(git -C "$ws" rev-parse topic)" "$(git -C "$ws" rev-parse not-the-default)"
-ok "no remote: switch" gwt switch topic
-is "no remote: switch directory" "$PWD" "$ws/topic"
+ok "no remote: open" gwt open topic
+is "no remote: open directory" "$PWD" "$ws/topic"
 commit "$ws/topic" work
-ok "no remote: remove" gwt remove topic
+ok "no remote: close" gwt close topic
 gone topic
-is "no remote: remove from inside ends at the root" "$PWD" "$ws"
+is "no remote: close from inside ends at the root" "$PWD" "$ws"
 is "no remote: worktree candidates" "$(_gwt_worktrees)" "not-the-default"
-is "no remote: branch candidates" "$(_gwt_branches)" "topic"
-ok "no remote: add brings the worktree back" eval 'gwt add topic && gwt switch topic'
-is "no remote: switch to a local branch, directory" "$PWD" "$ws/topic"
+is "no remote: branch candidates" "$(_gwt_local_branches)" "topic"
+ok "no remote: open brings the worktree back" gwt open topic
+is "no remote: open a local branch, directory" "$PWD" "$ws/topic"
 ok "no remote: the worktree is back with its commits" [ -f "$ws/topic/work" ]
 
 # --- zsh only: the completion file and the plugin entry point
